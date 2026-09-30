@@ -1,0 +1,88 @@
+"""The conversation brain: LLM replies grounded in the business knowledge base.
+
+MVP retrieval is keyword-based (fast, no dependencies). Upgrade path:
+swap `retrieve()` for embeddings + pgvector when the knowledge base grows.
+"""
+from __future__ import annotations
+
+import re
+
+from openai import OpenAI
+
+from ..config import get_settings
+from ..models import BusinessProfile, KnowledgeItem
+
+settings = get_settings()
+
+
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9']+", text.lower()))
+
+
+def retrieve(query: str, items: list[KnowledgeItem], top_k: int = 3) -> list[KnowledgeItem]:
+    """Rank knowledge items by token overlap with the query (MVP retrieval)."""
+    q = _tokens(query)
+    scored = []
+    for item in items:
+        doc = _tokens(f"{item.question} {item.answer} {item.category}")
+        overlap = len(q & doc)
+        if overlap:
+            scored.append((overlap, item))
+    scored.sort(key=lambda s: s[0], reverse=True)
+    return [item for _, item in scored[:top_k]]
+
+
+def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]) -> str:
+    kb = "\n".join(f"- Q: {k.question}\n  A: {k.answer}" for k in knowledge)
+    return (
+        f"You are the friendly AI receptionist for {profile.name}, a local business. "
+        f"Business hours: {profile.hours}. Phone: {profile.phone}.\n"
+        "Speak naturally and briefly, like a helpful receptionist on the phone. "
+        "Keep replies to 1-3 short sentences. Never invent prices, hours, or services "
+        "that are not in the knowledge base below — if you don't know, offer to take "
+        "a message with the caller's name and number.\n"
+        "If the caller wants to book, reschedule, or cancel an appointment, confirm "
+        "their name, phone number, preferred date and time, and the service.\n\n"
+        f"KNOWLEDGE BASE:\n{kb or '(empty — take messages for anything you cannot answer)'}"
+    )
+
+
+class Brain:
+    """Thin wrapper around the chat model with graceful degradation."""
+
+    def __init__(self):
+        self.client = OpenAI(api_key=settings.openai_api_key) if settings.openai_configured else None
+
+    @property
+    def live(self) -> bool:
+        return self.client is not None
+
+    def reply(self, profile: BusinessProfile, knowledge: list[KnowledgeItem],
+              history: list[dict], user_text: str) -> str:
+        """Return the assistant's reply. Falls back to a safe script without a key."""
+        relevant = retrieve(user_text, knowledge)
+        if not self.live:
+            if relevant:
+                return relevant[0].answer
+            return ("Thanks for reaching out to "
+                    f"{profile.name}. I've noted your message and someone "
+                    "will get back to you shortly. Could I have your name and number?")
+        messages = [{"role": "system", "content": build_system_prompt(profile, relevant)}]
+        messages += history[-10:]
+        messages.append({"role": "user", "content": user_text})
+        resp = self.client.chat.completions.create(
+            model=settings.llm_model, messages=messages, temperature=0.4,
+            max_tokens=220)
+        return resp.choices[0].message.content.strip()
+
+    def summarize(self, transcript: str) -> str:
+        if not self.live or not transcript.strip():
+            return transcript[:300]
+        resp = self.client.chat.completions.create(
+            model=settings.llm_model,
+            messages=[{"role": "system",
+                       "content": "Summarize this customer call transcript in 2 sentences: "
+                                  "what the caller wanted and the outcome."},
+                      {"role": "user", "content": transcript}],
+            max_tokens=120, temperature=0.3)
+        return resp.choices[0].message.content.strip()
