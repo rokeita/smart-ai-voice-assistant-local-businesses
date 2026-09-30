@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Assistant — Phone Call Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f7f9; color: #1a1a1a; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { color: #555; font-size: 14px; margin: 0 0 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  label { display: block; font-size: 13px; color: #555; margin: 8px 0 4px; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 15px; border: 1px solid #ccc; border-radius: 8px; }
+  button { width: 100%; padding: 12px; font-size: 16px; border: none; border-radius: 10px; margin-top: 10px;
+           background: #1a73e8; color: #fff; font-weight: 600; }
+  button:disabled { background: #9db8e0; }
+  button.secondary { background: #e8eaed; color: #1a1a1a; }
+  #log { white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
+  .who-caller { color: #0b5cad; font-weight: 600; }
+  .who-ai { color: #137333; font-weight: 600; }
+  .who-sys { color: #888; font-style: italic; }
+  .ok { color: #137333; font-weight: 700; }
+  .err { color: #c5221f; font-weight: 700; }
+  .row { display: flex; gap: 8px; }
+  .row button { margin-top: 0; }
+</style>
+</head>
+<body>
+<h1>📞 Voice Assistant — Phone Call Test</h1>
+<p class="sub">Simulates a real customer call against your backend. No real calls are made, nothing costs money.</p>
+
+<div class="card">
+  <h2>Backend</h2>
+  <label for="baseUrl">Backend URL (your deployed FastAPI server)</label>
+  <input type="text" id="baseUrl" placeholder="https://your-backend.onrender.com" value="">
+  <button id="btnHealth" class="secondary">1 · Check backend is up</button>
+  <div id="healthOut" style="margin-top:8px;font-size:14px;"></div>
+</div>
+
+<div class="card">
+  <h2>Call</h2>
+  <button id="btnIncoming">2 · Simulate incoming call</button>
+  <div class="row">
+    <button id="btnEnd" class="secondary" disabled>4 · End call &amp; save log</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>3 · Talk to the assistant</h2>
+  <label for="callerText">What the "caller" says</label>
+  <input type="text" id="callerText" placeholder="e.g. What are your opening hours?">
+  <button id="btnTalk" disabled>Send &amp; hear reply</button>
+</div>
+
+<div class="card">
+  <h2>Transcript</h2>
+  <div id="log"><span class="who-sys">Waiting — start with step 1.</span></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = $('log');
+let callSid = null;
+
+function say(html, cls) {
+  const div = document.createElement('div');
+  if (cls) div.className = cls;
+  div.innerHTML = html;
+  log.appendChild(div);
+  div.scrollIntoView({block: 'nearest'});
+}
+function base() {
+  const v = $('baseUrl').value.trim().replace(/\/+$/, '');
+  if (!v) throw new Error('Enter your backend URL first.');
+  return v;
+}
+function firstSay(xmlText) {
+  const m = xmlText.match(/<Say[^>]*>([\s\S]*?)<\/Say>/i);
+  return m ? m[1].trim() : '(no spoken reply found in response)';
+}
+async function postForm(url, fields) {
+  const body = new URLSearchParams(fields);
+  const res = await fetch(url, { method: 'POST', body });
+  const text = await res.text();
+  if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + text.slice(0, 200));
+  return text;
+}
+
+$('btnHealth').onclick = async () => {
+  $('healthOut').textContent = 'Checking…';
+  try {
+    const res = await fetch(base() + '/healthz');
+    const data = await res.json();
+    if (data.ok) {
+      const integ = data.integrations || {};
+      const on = Object.entries(integ).filter(([,v]) => v).map(([k]) => k);
+      $('healthOut').innerHTML = '<span class="ok">Backend is up ✓</span>' +
+        (on.length ? '<br>Live integrations: ' + on.join(', ') : '<br>No paid keys — running in free demo mode.');
+      say('Backend is up. Ready to simulate a call.', 'who-sys');
+    } else {
+      throw new Error('health check failed');
+    }
+  } catch (e) {
+    $('healthOut').innerHTML = '<span class="err">Could not reach backend.</span> Check the URL and that the server is running.';
+    say('Backend unreachable: ' + e.message, 'who-sys');
+  }
+};
+
+$('btnIncoming').onclick = async () => {
+  try {
+    callSid = 'TEST-' + Date.now();
+    const xml = await postForm(base() + '/voice/incoming', { From: '+233555000123', CallSid: callSid });
+    say('<span class="who-sys">📲 Incoming call connected (simulated).</span>');
+    say('<span class="who-ai">Assistant:</span> ' + firstSay(xml));
+    $('btnTalk').disabled = false;
+    $('btnEnd').disabled = false;
+    $('btnIncoming').disabled = true;
+  } catch (e) {
+    say('Incoming-call simulation failed: ' + e.message, 'who-sys');
+  }
+};
+
+$('btnTalk').onclick = async () => {
+  const text = $('callerText').value.trim();
+  if (!text) { say('Type what the caller says first.', 'who-sys'); return; }
+  if (!callSid) { say('Start the call first (step 2).', 'who-sys'); return; }
+  say('<span class="who-caller">Caller:</span> ' + text);
+  $('callerText').value = '';
+  try {
+    const xml = await postForm(base() + '/voice/respond', { SpeechResult: text, CallSid: callSid });
+    say('<span class="who-ai">Assistant:</span> ' + firstSay(xml));
+    if (/<Hangup/i.test(xml)) say('The assistant ended the call.', 'who-sys');
+  } catch (e) {
+    say('Reply failed: ' + e.message, 'who-sys');
+  }
+};
+
+$('btnEnd').onclick = async () => {
+  if (!callSid) return;
+  try {
+    await postForm(base() + '/voice/status', { CallSid: callSid, CallDuration: '45' });
+    say('📴 Call ended. Transcript saved to the call log — check the dashboard Calls page.', 'who-sys');
+  } catch (e) {
+    say('End-call failed: ' + e.message, 'who-sys');
+  }
+  callSid = null;
+  $('btnTalk').disabled = true;
+  $('btnEnd').disabled = true;
+  $('btnIncoming').disabled = false;
+};
+</script>
+</body>
+</html>
