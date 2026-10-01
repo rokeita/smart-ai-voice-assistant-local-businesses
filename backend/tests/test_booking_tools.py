@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.db import Base  # noqa: E402
 from app.models import Appointment, Customer  # noqa: E402
 from app.routers import appointments as appointments_router  # noqa: E402
+from app.services import booking_tools as booking_tools_module  # noqa: E402
 from app.services.booking_tools import BookingTools  # noqa: E402
 
 ACCRA = ZoneInfo("Africa/Accra")
@@ -191,4 +192,63 @@ def test_reschedule_outside_opening_hours_keeps_the_original(db, tools):
 
     assert result["ok"] is False
     assert result["reason"] == "outside_opening_hours"
+    assert db.query(Appointment).one().starts_at.hour == 14
+
+
+def _policy(monkeypatch, **values):
+    """Point the tools at one business's change policy."""
+    for field, value in values.items():
+        monkeypatch.setattr(booking_tools_module.settings, field, value)
+
+
+def test_cancelling_inside_the_notice_window_leaves_the_booking_alone(db, tools, monkeypatch):
+    _policy(monkeypatch, cancel_notice_hours=48)
+    _book(tools)  # Friday 14:00 is 29 hours off, inside a 48-hour notice policy
+
+    result = tools.execute("cancel_appointment", {})
+
+    assert result["ok"] is False
+    assert result["reason"] == "inside_notice_window"
+    assert result["needs_staff"] is True
+    assert result["notice_hours"] == 48
+    assert db.query(Appointment).one().status == "booked"
+
+
+def test_a_salon_can_let_callers_cancel_right_up_to_the_slot(db, tools, monkeypatch):
+    _policy(monkeypatch, cancel_notice_hours=0)
+    tools.execute("book_appointment", {
+        "customer_name": "Ama Mensah", "service": "haircut",
+        "starts_at": "2026-10-01T09:30"})  # half an hour away
+
+    result = tools.execute("cancel_appointment", {})
+
+    assert result["ok"] is True
+    assert db.query(Appointment).one().status == "cancelled"
+
+
+def test_self_service_can_be_turned_off_entirely(db, tools, monkeypatch):
+    _policy(monkeypatch, allow_self_service_cancel=False,
+            allow_self_service_reschedule=False)
+    _book(tools)
+
+    cancelled = tools.execute("cancel_appointment", {})
+    moved = tools.execute("reschedule_appointment", {"starts_at": "2026-10-02T16:00"})
+
+    assert cancelled["reason"] == "staff_only"
+    assert moved["reason"] == "staff_only"
+    assert all(r["needs_staff"] and r["unchanged"] for r in (cancelled, moved))
+    appointment = db.query(Appointment).one()
+    assert appointment.status == "booked"
+    assert appointment.starts_at.hour == 14
+
+
+def test_rescheduling_inside_the_notice_window_goes_to_staff(db, tools, monkeypatch):
+    _policy(monkeypatch, reschedule_notice_hours=48)
+    _book(tools)
+
+    result = tools.execute("reschedule_appointment", {"starts_at": "2026-10-03T14:00"})
+
+    assert result["ok"] is False
+    assert result["reason"] == "inside_notice_window"
+    assert result["business_phone"] == booking_tools_module.settings.business_phone
     assert db.query(Appointment).one().starts_at.hour == 14
