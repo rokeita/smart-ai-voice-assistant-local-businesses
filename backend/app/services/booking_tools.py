@@ -1,8 +1,9 @@
 """LLM tools: let the assistant actually book, not just talk about booking.
 
-The brain is handed one real function, `book_appointment`. Execution reuses the
-existing `POST /appointments/book` handler, so clash-checking and Google
-Calendar sync stay in exactly one place in the codebase.
+The brain gets three real functions: `book_appointment`, `reschedule_appointment`
+and `cancel_appointment`. Each one executes through the matching appointments
+handler, so clash-checking and Google Calendar sync stay in exactly one place in
+the codebase. Bookings are found from the number the caller is contacting us on.
 """
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import Appointment, Customer
-from ..routers.appointments import AppointmentIn, book_appointment
+from ..routers.appointments import (AppointmentIn, RescheduleIn, book_appointment,
+                                   cancel_appointment, reschedule_appointment)
 
 settings = get_settings()
 UTC = ZoneInfo("UTC")
@@ -63,6 +65,64 @@ BOOK_APPOINTMENT_TOOL = {
 }
 
 
+CANCEL_APPOINTMENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "cancel_appointment",
+        "description": (
+            "Cancel the caller's existing appointment. Their open bookings are found "
+            "from the number they are contacting you on, so call this with no "
+            "appointment_id first. If more than one comes back, ask which they mean "
+            "and call again with that appointment_id."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "appointment_id": {
+                    "type": "integer",
+                    "description": "Only when the caller has picked one from a list you offered.",
+                },
+            },
+        },
+    },
+}
+
+RESCHEDULE_APPOINTMENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "reschedule_appointment",
+        "description": (
+            "Move the caller's existing appointment to a new time, keeping the same "
+            "service and length. Their booking is found from the number they are "
+            "contacting you on. Returns a confirmation, or the nearest free slots "
+            "when the new time will not work."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "starts_at": {
+                    "type": "string",
+                    "description": (
+                        "New start in the business's local time, ISO 8601, e.g. "
+                        "2026-10-05T11:00. Resolve 'Monday', 'tomorrow' and similar "
+                        "against the current date given in your instructions."
+                    ),
+                },
+                "duration_minutes": {
+                    "type": "integer",
+                    "description": "Only to change the length; omit to keep the booked length.",
+                },
+                "appointment_id": {
+                    "type": "integer",
+                    "description": "Only when the caller has picked one from a list you offered.",
+                },
+            },
+            "required": ["starts_at"],
+        },
+    },
+}
+
+
 class BookingTools:
     """Executes the brain's tool calls against the database.
 
@@ -78,7 +138,8 @@ class BookingTools:
 
     @property
     def schemas(self) -> list[dict]:
-        return [BOOK_APPOINTMENT_TOOL]
+        return [BOOK_APPOINTMENT_TOOL, RESCHEDULE_APPOINTMENT_TOOL,
+                CANCEL_APPOINTMENT_TOOL]
 
     # -- time helpers ----------------------------------------------------
 
@@ -88,6 +149,9 @@ class BookingTools:
     def _to_utc(self, local_dt: datetime) -> datetime:
         """Storage is naive UTC, matching the existing models and queries."""
         return local_dt.astimezone(UTC).replace(tzinfo=None)
+
+    def _to_local(self, utc_naive: datetime) -> datetime:
+        return utc_naive.replace(tzinfo=UTC).astimezone(self.tz)
 
     def _parse(self, raw: str) -> datetime | None:
         text = (raw or "").strip()
@@ -153,19 +217,66 @@ class BookingTools:
             customer.name = name
         self.db.commit()
 
+    # -- finding the caller's booking -------------------------------------
+
+    def _open_for_caller(self, phone: str = "") -> list[Appointment]:
+        number = (phone or self.caller_phone).strip()
+        if not number:
+            return []
+        return (self.db.query(Appointment)
+                .filter(Appointment.customer_phone == number,
+                        Appointment.status == "booked",
+                        Appointment.ends_at > self._to_utc(self.now_local()))
+                .order_by(Appointment.starts_at)
+                .all())
+
+    def _resolve(self, appointment_id=None) -> tuple[Appointment | None, dict | None]:
+        """Find which booking the caller means, or return what to ask them."""
+        if appointment_id:
+            appointment = (self.db.query(Appointment)
+                           .filter(Appointment.id == int(appointment_id),
+                                   Appointment.status == "booked")
+                           .first())
+            if appointment is None:
+                return None, {"ok": False, "reason": "no_booking_found",
+                              "ask": "That booking is no longer active. Check the details with the caller."}
+            return appointment, None
+
+        open_bookings = self._open_for_caller()
+        if not open_bookings:
+            return None, {"ok": False, "reason": "no_booking_found",
+                          "ask": ("Tell the caller you cannot find a booking on this "
+                                  "number and offer to make one or take a message.")}
+        if len(open_bookings) > 1:
+            return None, {"ok": False, "reason": "multiple_bookings",
+                          "bookings": [{"appointment_id": a.id,
+                                        "when": self._spoken(self._to_local(a.starts_at)),
+                                        "service": a.service}
+                                       for a in open_bookings],
+                          "ask": "Ask which one they mean, then call again with its appointment_id."}
+        return open_bookings[0], None
+
     # -- tool entry point ------------------------------------------------
 
     def execute(self, name: str, args: dict) -> dict:
-        if name != "book_appointment":
-            return {"ok": False, "reason": "unknown_tool", "tool": name}
         args = args or {}
-        return self.book(
-            customer_name=args.get("customer_name", ""),
-            service=args.get("service", ""),
-            starts_at=args.get("starts_at", ""),
-            duration_minutes=args.get("duration_minutes"),
-            customer_phone=args.get("customer_phone", ""),
-        )
+        if name == "book_appointment":
+            return self.book(
+                customer_name=args.get("customer_name", ""),
+                service=args.get("service", ""),
+                starts_at=args.get("starts_at", ""),
+                duration_minutes=args.get("duration_minutes"),
+                customer_phone=args.get("customer_phone", ""),
+            )
+        if name == "reschedule_appointment":
+            return self.reschedule(
+                starts_at=args.get("starts_at", ""),
+                duration_minutes=args.get("duration_minutes"),
+                appointment_id=args.get("appointment_id"),
+            )
+        if name == "cancel_appointment":
+            return self.cancel(appointment_id=args.get("appointment_id"))
+        return {"ok": False, "reason": "unknown_tool", "tool": name}
 
     def book(self, customer_name: str = "", service: str = "", starts_at: str = "",
              duration_minutes: int | None = None, customer_phone: str = "") -> dict:
@@ -180,16 +291,14 @@ class BookingTools:
             return {"ok": False, "reason": "unclear_time",
                     "now_local": now.isoformat(timespec="minutes"),
                     "ask": "Ask for the day and time again and send it as ISO 8601 local time."}
-
-        minutes = int(duration_minutes or settings.appointment_slot_minutes)
-        minutes = max(5, min(minutes, 480))
-
         if start <= now:
             return {"ok": False, "reason": "in_the_past",
                     "now_local": now.isoformat(timespec="minutes"),
-                    "alternatives": self._alternatives(now, minutes),
+                    "alternatives": self._alternatives(now, int(duration_minutes or settings.appointment_slot_minutes)),
                     "ask": "That time has already passed. Offer one of these instead."}
 
+        minutes = int(duration_minutes or settings.appointment_slot_minutes)
+        minutes = max(5, min(minutes, 480))
         end = start + timedelta(minutes=minutes)
 
         if not self._within_hours(start, end):
@@ -225,3 +334,71 @@ class BookingTools:
             "say": (f"Confirm to the caller: {name} is booked for "
                     f"{payload.service} on {self._spoken(start)}."),
         }
+
+    def reschedule(self, starts_at: str = "", duration_minutes: int | None = None,
+                   appointment_id=None) -> dict:
+        appointment, problem = self._resolve(appointment_id)
+        if problem is not None:
+            return problem
+
+        now = self.now_local()
+        start = self._parse(starts_at)
+        if start is None:
+            return {"ok": False, "reason": "unclear_time",
+                    "now_local": now.isoformat(timespec="minutes"),
+                    "ask": "Ask for the new day and time again as ISO 8601 local time."}
+
+        booked_minutes = int((appointment.ends_at - appointment.starts_at).total_seconds() // 60)
+        minutes = int(duration_minutes or booked_minutes or settings.appointment_slot_minutes)
+        minutes = max(5, min(minutes, 480))
+        was = self._spoken(self._to_local(appointment.starts_at))
+
+        if start <= now:
+            return {"ok": False, "reason": "in_the_past", "currently_booked_for": was,
+                    "now_local": now.isoformat(timespec="minutes"),
+                    "alternatives": self._alternatives(now, minutes),
+                    "ask": "That time has already passed. Offer one of these instead."}
+
+        end = start + timedelta(minutes=minutes)
+        if not self._within_hours(start, end):
+            return {"ok": False, "reason": "outside_opening_hours",
+                    "currently_booked_for": was,
+                    "opening_hours": f"{settings.booking_open_hour}:00-{settings.booking_close_hour}:00",
+                    "alternatives": self._alternatives(start, minutes),
+                    "ask": "Tell the caller that is outside opening hours and offer these."}
+
+        try:
+            moved = reschedule_appointment(
+                appointment.id,
+                RescheduleIn(starts_at=self._to_utc(start), ends_at=self._to_utc(end)),
+                self.db)
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                return {"ok": False, "reason": "slot_taken",
+                        "currently_booked_for": was,
+                        "requested": self._spoken(start),
+                        "alternatives": self._alternatives(start, minutes),
+                        "ask": "Tell the caller that slot is taken and offer these alternatives."}
+            return {"ok": False, "reason": "rejected", "detail": str(exc.detail)}
+
+        return {"ok": True, "appointment_id": moved.id, "moved_from": was,
+                "confirmed_for": self._spoken(start), "service": moved.service,
+                "duration_minutes": minutes,
+                "say": (f"Confirm the move out loud: {moved.customer_name} is now booked "
+                        f"for {self._spoken(start)} instead of {was}.")}
+
+    def cancel(self, appointment_id=None) -> dict:
+        appointment, problem = self._resolve(appointment_id)
+        if problem is not None:
+            return problem
+
+        was = self._spoken(self._to_local(appointment.starts_at))
+        service = appointment.service
+        try:
+            cancel_appointment(appointment.id, self.db)
+        except HTTPException as exc:
+            return {"ok": False, "reason": "rejected", "detail": str(exc.detail)}
+
+        return {"ok": True, "cancelled": was, "service": service,
+                "say": (f"Confirm the {service or 'appointment'} on {was} is cancelled, "
+                        "and offer to rebook if they want.")}
