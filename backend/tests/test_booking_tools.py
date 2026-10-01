@@ -25,6 +25,9 @@ class _StubCalendar:
     def create_event(self, **kwargs):
         return "stub-event-id"
 
+    def update_event(self, event_id, starts_at, ends_at, summary=""):
+        return event_id
+
     def delete_event(self, event_id):
         return None
 
@@ -110,3 +113,82 @@ def test_missing_name_is_refused(tools):
 
     assert result["ok"] is False
     assert result["reason"] == "missing_name"
+
+
+def _book(tools, name="Ama Mensah", starts_at="2026-10-02T14:00", service="haircut",
+          phone=None):
+    args = {"customer_name": name, "service": service, "starts_at": starts_at}
+    if phone is not None:
+        args["customer_phone"] = phone
+    return tools.execute("book_appointment", args)
+
+
+def test_reschedule_moves_the_booking_and_keeps_its_event(db, tools):
+    booked = _book(tools)
+
+    result = tools.execute("reschedule_appointment", {"starts_at": "2026-10-05T11:00"})
+
+    assert result["ok"] is True
+    assert result["moved_from"] == booked["confirmed_for"]
+    assert "Monday" in result["confirmed_for"]
+    appointment = db.query(Appointment).one()
+    assert appointment.status == "booked"
+    assert appointment.google_event_id == "stub-event-id"
+    assert appointment.starts_at.hour == 11
+
+
+def test_reschedule_into_a_taken_slot_is_refused(db, tools):
+    _book(tools, name="Kofi Owusu", starts_at="2026-10-05T11:00", phone="+233555000111")
+    _book(tools)
+
+    result = tools.execute("reschedule_appointment", {"starts_at": "2026-10-05T11:00"})
+
+    assert result["ok"] is False
+    assert result["reason"] == "slot_taken"
+    assert result["alternatives"]
+    assert db.query(Appointment).filter_by(customer_name="Ama Mensah").one().starts_at.hour == 14
+
+
+def test_cancel_frees_the_slot_for_rebooking(db, tools):
+    _book(tools)
+
+    result = tools.execute("cancel_appointment", {})
+
+    assert result["ok"] is True
+    assert db.query(Appointment).one().status == "cancelled"
+    assert _book(tools, name="Kofi Owusu")["ok"] is True
+
+
+def test_two_open_bookings_are_disambiguated_before_cancelling(db, tools):
+    _book(tools)
+    _book(tools, starts_at="2026-10-05T11:00", service="colour")
+
+    asked = tools.execute("cancel_appointment", {})
+
+    assert asked["ok"] is False
+    assert asked["reason"] == "multiple_bookings"
+    assert len(asked["bookings"]) == 2
+    assert {b["service"] for b in asked["bookings"]} == {"haircut", "colour"}
+
+    chosen = asked["bookings"][1]["appointment_id"]
+    result = tools.execute("cancel_appointment", {"appointment_id": chosen})
+
+    assert result["ok"] is True
+    assert db.query(Appointment).filter_by(status="booked").one().service == "haircut"
+
+
+def test_cancel_with_nothing_booked_says_so(tools):
+    result = tools.execute("cancel_appointment", {})
+
+    assert result["ok"] is False
+    assert result["reason"] == "no_booking_found"
+
+
+def test_reschedule_outside_opening_hours_keeps_the_original(db, tools):
+    _book(tools)
+
+    result = tools.execute("reschedule_appointment", {"starts_at": "2026-10-05T22:00"})
+
+    assert result["ok"] is False
+    assert result["reason"] == "outside_opening_hours"
+    assert db.query(Appointment).one().starts_at.hour == 14

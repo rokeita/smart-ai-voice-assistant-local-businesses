@@ -21,6 +21,11 @@ class AppointmentIn(BaseModel):
     service: str = ""
 
 
+class RescheduleIn(BaseModel):
+    starts_at: datetime
+    ends_at: datetime
+
+
 class AppointmentOut(AppointmentIn):
     id: int
     status: str
@@ -55,6 +60,35 @@ def book_appointment(data: AppointmentIn, db: Session = Depends(get_db)):
         starts_at=data.starts_at, ends_at=data.ends_at,
         description=f"Booked via AI assistant", attendee_phone=data.customer_phone)
     db.add(appt)
+    db.commit()
+    db.refresh(appt)
+    return appt
+
+
+@router.post("/appointments/{appt_id}/reschedule", response_model=AppointmentOut)
+def reschedule_appointment(appt_id: int, data: RescheduleIn,
+                           db: Session = Depends(get_db)):
+    """Move a booking + move its calendar event. Used by the brain's tool path."""
+    appt = db.query(Appointment).get(appt_id)
+    if not appt:
+        raise HTTPException(404, "Appointment not found")
+    if appt.status != "booked":
+        raise HTTPException(409, "That appointment is not active")
+    if data.ends_at <= data.starts_at:
+        raise HTTPException(400, "ends_at must be after starts_at")
+    clash = (db.query(Appointment)
+             .filter(Appointment.id != appt_id,
+                     Appointment.status == "booked",
+                     Appointment.starts_at < data.ends_at,
+                     Appointment.ends_at > data.starts_at)
+             .first())
+    if clash:
+        raise HTTPException(409, "That slot is already booked")
+    appt.starts_at = data.starts_at
+    appt.ends_at = data.ends_at
+    calendar.update_event(
+        appt.google_event_id, starts_at=data.starts_at, ends_at=data.ends_at,
+        summary=f"{appt.service or 'Appointment'} — {appt.customer_name}")
     db.commit()
     db.refresh(appt)
     return appt
