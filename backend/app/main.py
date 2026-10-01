@@ -5,7 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .db import Base, engine
 from .models import BusinessProfile, KnowledgeItem  # noqa: F401 (table registration)
-from .routers import appointments, dashboard, knowledge, voice, whatsapp
+from .routers import (appointments, dashboard, knowledge, onboarding, voice,
+                      whatsapp)
 
 settings = get_settings()
 
@@ -23,6 +24,7 @@ app.include_router(voice.router, tags=["voice"])
 app.include_router(whatsapp.router, tags=["whatsapp"])
 app.include_router(appointments.router, tags=["appointments"])
 app.include_router(knowledge.router, tags=["knowledge"])
+app.include_router(onboarding.router, tags=["onboarding"])
 app.include_router(dashboard.router, tags=["dashboard"])
 
 
