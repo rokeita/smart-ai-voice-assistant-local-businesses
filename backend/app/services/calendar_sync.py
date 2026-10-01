@@ -40,6 +40,23 @@ class CalendarSync:
             calendarId=settings.google_calendar_id, body=body).execute()
         return event.get("id", "")
 
+    def update_event(self, event_id: str, starts_at: datetime, ends_at: datetime,
+                     summary: str = "") -> str:
+        """Move an existing event. Returns its id ('' when not configured)."""
+        service = _service()
+        if service is None or not event_id:
+            return ""
+        body = {
+            "start": {"dateTime": starts_at.isoformat()},
+            "end": {"dateTime": ends_at.isoformat()},
+        }
+        if summary:
+            body["summary"] = summary
+        event = service.events().patch(
+            calendarId=settings.google_calendar_id, eventId=event_id,
+            body=body).execute()
+        return event.get("id", event_id)
+
     def delete_event(self, event_id: str) -> None:
         service = _service()
         if service is None or not event_id:
