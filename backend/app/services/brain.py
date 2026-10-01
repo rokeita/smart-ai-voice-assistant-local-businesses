@@ -55,6 +55,13 @@ def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]
         "If the caller wants to book, reschedule, or cancel an appointment, confirm "
         "their name, phone number, preferred date and time, and the service.\n"
     )
+    if not settings.allow_self_service_cancel or settings.cancel_notice_hours:
+        booking_rules += (
+            " Changes have limits: never tell a caller a booking is cancelled or "
+            "moved unless the tool says it worked. If a tool comes back needing "
+            "staff, say the appointment still stands and that you are passing the "
+            "request to the team."
+        )
     clock = ""
     if now is not None:
         clock = (f"The current local date and time is {now.strftime('%A %d %B %Y, %H:%M')}. "
