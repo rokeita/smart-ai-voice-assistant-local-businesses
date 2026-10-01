@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..models import BusinessProfile, CallLog, KnowledgeItem
+from ..services.booking_tools import BookingTools
 from ..services.brain import Brain
 from ..services.whatsapp_client import WhatsAppClient
 
@@ -50,7 +51,8 @@ async def incoming(request: Request, db: Session = Depends(get_db)):
     profile = _profile(db)
     knowledge = db.query(KnowledgeItem).all()
     history = CHAT_HISTORY.setdefault(sender, [])
-    answer = brain.reply(profile, knowledge, history, text)
+    tools = BookingTools(db, caller_phone=sender)
+    answer = brain.reply(profile, knowledge, history, text, tools=tools)
     history += [{"role": "user", "content": text},
                 {"role": "assistant", "content": answer}]
     CHAT_HISTORY[sender] = history[-20:]

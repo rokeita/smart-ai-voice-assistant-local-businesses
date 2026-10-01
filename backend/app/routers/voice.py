@@ -7,6 +7,7 @@ from twilio.twiml.voice_response import Gather, VoiceResponse
 from ..config import get_settings
 from ..db import get_db
 from ..models import BusinessProfile, CallLog, Customer, KnowledgeItem
+from ..services.booking_tools import BookingTools
 from ..services.brain import Brain
 
 router = APIRouter()
@@ -50,7 +51,7 @@ def incoming(db: Session = Depends(get_db), From: str = Form(default=""),
 @router.post("/voice/respond")
 def respond(db: Session = Depends(get_db), SpeechResult: str = Form(default=""),
             CallSid: str = Form(default="")):
-    """Loop: caller speaks -> brain replies -> gather again."""
+    """Loop: caller speaks -> brain replies (and can book) -> gather again."""
     profile = _profile(db)
     knowledge = db.query(KnowledgeItem).all()
     session = SESSIONS.setdefault(CallSid, {"history": [], "transcript": [], "caller": ""})
@@ -58,8 +59,9 @@ def respond(db: Session = Depends(get_db), SpeechResult: str = Form(default=""),
     user_text = (SpeechResult or "").strip()
     if user_text:
         session["transcript"].append(f"Caller: {user_text}")
+    tools = BookingTools(db, caller_phone=session.get("caller", ""))
     answer = brain.reply(profile, knowledge, session["history"],
-                         user_text or "(the caller was silent)")
+                         user_text or "(the caller was silent)", tools=tools)
     session["history"] += [{"role": "user", "content": user_text},
                            {"role": "assistant", "content": answer}]
     session["transcript"].append(f"Assistant: {answer}")
