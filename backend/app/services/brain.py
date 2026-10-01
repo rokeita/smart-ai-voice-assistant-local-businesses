@@ -45,10 +45,12 @@ def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]
                         now: datetime | None = None, can_book: bool = False) -> str:
     kb = "\n".join(f"- Q: {k.question}\n  A: {k.answer}" for k in knowledge)
     booking_rules = (
-        "You can book appointments yourself with the book_appointment tool. "
-        "Collect the caller's name, the service, and the day and time, then call "
-        "the tool. Do not say a booking is confirmed until the tool returns ok; "
-        "if it comes back with alternatives, offer them in your own words.\n"
+        "You can book, move and cancel appointments yourself with the "
+        "book_appointment, reschedule_appointment and cancel_appointment tools. "
+        "For a new booking collect the caller's name, the service, and the day and "
+        "time, then call the tool. Do not say anything is confirmed until the tool "
+        "returns ok; when it comes back with alternatives, or with several bookings "
+        "to choose between, work through them in your own words.\n"
         if can_book else
         "If the caller wants to book, reschedule, or cancel an appointment, confirm "
         "their name, phone number, preferred date and time, and the service.\n"
