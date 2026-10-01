@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     business_hours: str = "Mon-Sat 8am-6pm"
     default_language: str = "en"
 
+    # Appointments / booking
+    business_timezone: str = "Africa/Accra"
+    appointment_slot_minutes: int = 30
+    booking_open_hour: int = 8
+    booking_close_hour: int = 18
+
     # OpenAI — the brain (chat), ears (Whisper STT) and voice (TTS)
     openai_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
