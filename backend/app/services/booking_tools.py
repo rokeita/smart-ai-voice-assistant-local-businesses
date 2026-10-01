@@ -230,6 +230,51 @@ class BookingTools:
                 .order_by(Appointment.starts_at)
                 .all())
 
+    def _change_policy(self, appointment: Appointment, action: str) -> dict | None:
+        """Apply the business's own change policy before touching a booking.
+
+        Every business draws this line differently, so it is configuration,
+        not code: a salon can leave self-service on with 0 hours notice and
+        let callers cancel freely, while a clinic sets 12 or 24 hours, or
+        turns self-service off and lets the front desk decide. When the
+        policy blocks the change the booking is left exactly as it is and the
+        assistant hands the caller to a human instead of promising anything.
+        """
+        cancelling = action == "cancel"
+        allowed = (settings.allow_self_service_cancel if cancelling
+                   else settings.allow_self_service_reschedule)
+        hours = max(0, int(settings.cancel_notice_hours if cancelling
+                           else settings.reschedule_notice_hours))
+        start = self._to_local(appointment.starts_at)
+        lead = start - self.now_local()
+        verb = "cancelled" if cancelling else "moved"
+
+        reason = None
+        if not allowed:
+            reason = "staff_only"
+        elif hours and lead < timedelta(hours=hours):
+            reason = "inside_notice_window"
+        if reason is None:
+            return None
+
+        return {
+            "ok": False,
+            "reason": reason,
+            "needs_staff": True,
+            "unchanged": True,
+            "booked_for": self._spoken(start),
+            "notice_hours": hours,
+            "hours_until": max(0.0, round(lead.total_seconds() / 3600, 1)),
+            "business_phone": settings.business_phone,
+            "ask": (f"{settings.business_name} does not let this be {verb} on the "
+                    f"spot{f' inside {hours} hours of the appointment' if reason == 'inside_notice_window' else ''}. "
+                    "Tell the caller the appointment still stands for now, say you are "
+                    "passing the request straight to the team, and give them the "
+                    "business number if they need it sorted sooner. Never say it is "
+                    "done, and do not offer a different time as if the change went "
+                    "through."),
+        }
+
     def _resolve(self, appointment_id=None) -> tuple[Appointment | None, dict | None]:
         """Find which booking the caller means, or return what to ask them."""
         if appointment_id:
@@ -340,6 +385,9 @@ class BookingTools:
         appointment, problem = self._resolve(appointment_id)
         if problem is not None:
             return problem
+        blocked = self._change_policy(appointment, "reschedule")
+        if blocked is not None:
+            return blocked
 
         now = self.now_local()
         start = self._parse(starts_at)
@@ -391,6 +439,10 @@ class BookingTools:
         appointment, problem = self._resolve(appointment_id)
         if problem is not None:
             return problem
+
+        blocked = self._change_policy(appointment, "cancel")
+        if blocked is not None:
+            return blocked
 
         was = self._spoken(self._to_local(appointment.starts_at))
         service = appointment.service
