@@ -53,7 +53,7 @@ def book_appointment(data: AppointmentIn, db: Session = Depends(get_db)):
     appt.google_event_id = calendar.create_event(
         summary=f"{data.service or 'Appointment'} — {data.customer_name}",
         starts_at=data.starts_at, ends_at=data.ends_at,
-        description=f"Booked via AI assistant", attendee_phone=data.customer_phone)
+        description="Booked via AI assistant", attendee_phone=data.customer_phone)
     db.add(appt)
     db.commit()
     db.refresh(appt)
