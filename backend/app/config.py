@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     # OpenAI — the brain (chat), ears (Whisper STT) and voice (TTS)
     openai_api_key: str = ""
+    openai_base_url: str = ""
     llm_model: str = "gpt-4o-mini"
     stt_model: str = "whisper-1"
     tts_model: str = "tts-1"

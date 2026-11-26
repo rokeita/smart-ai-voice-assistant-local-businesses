@@ -51,7 +51,9 @@ class Brain:
     """Thin wrapper around the chat model with graceful degradation."""
 
     def __init__(self):
-        self.client = OpenAI(api_key=settings.openai_api_key) if settings.openai_configured else None
+        self.client = (OpenAI(api_key=settings.openai_api_key,
+                              base_url=settings.openai_base_url or None)
+                       if settings.openai_configured else None)
 
     @property
     def live(self) -> bool:
