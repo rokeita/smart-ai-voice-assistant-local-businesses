@@ -14,6 +14,13 @@ from ..models import BusinessProfile, KnowledgeItem
 
 settings = get_settings()
 
+BOOKING_DIRECTIVE = (
+    "If the customer has now given all four of their name, phone number, "
+    "the service they want, and a date and time, end your reply with a final "
+    "line of exactly: BOOK|name|phone|service|when. Use their own words for "
+    "each part. Otherwise never include a BOOK line."
+)
+
 
 def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9']+", text.lower()))
@@ -32,9 +39,10 @@ def retrieve(query: str, items: list[KnowledgeItem], top_k: int = 3) -> list[Kno
     return [item for _, item in scored[:top_k]]
 
 
-def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]) -> str:
+def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem],
+                        booking_directive: bool = False) -> str:
     kb = "\n".join(f"- Q: {k.question}\n  A: {k.answer}" for k in knowledge)
-    return (
+    prompt = (
         f"You are the friendly AI receptionist for {profile.name}, a local business. "
         f"Business hours: {profile.hours}. Phone: {profile.phone}.\n"
         "Speak naturally and briefly, like a helpful receptionist on the phone. "
@@ -45,6 +53,9 @@ def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]
         "their name, phone number, preferred date and time, and the service.\n\n"
         f"KNOWLEDGE BASE:\n{kb or '(empty — take messages for anything you cannot answer)'}"
     )
+    if booking_directive:
+        prompt += "\n\n" + BOOKING_DIRECTIVE
+    return prompt
 
 
 class Brain:
@@ -60,7 +71,8 @@ class Brain:
         return self.client is not None
 
     def reply(self, profile: BusinessProfile, knowledge: list[KnowledgeItem],
-              history: list[dict], user_text: str) -> str:
+              history: list[dict], user_text: str,
+              booking_directive: bool = False) -> str:
         """Return the assistant's reply. Falls back to a safe script without a key."""
         relevant = retrieve(user_text, knowledge)
         if not self.live:
@@ -69,7 +81,8 @@ class Brain:
             return ("Thanks for reaching out to "
                     f"{profile.name}. I've noted your message and someone "
                     "will get back to you shortly. Could I have your name and number?")
-        messages = [{"role": "system", "content": build_system_prompt(profile, relevant)}]
+        messages = [{"role": "system",
+                     "content": build_system_prompt(profile, relevant, booking_directive)}]
         messages += history[-10:]
         messages.append({"role": "user", "content": user_text})
         resp = self.client.chat.completions.create(

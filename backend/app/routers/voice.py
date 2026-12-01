@@ -36,7 +36,7 @@ def _twiml(content: str) -> PlainTextResponse:
 def incoming(db: Session = Depends(get_db), From: str = Form(default=""),
              CallSid: str = Form(default="")):
     """First webhook Twilio hits on an inbound call."""
-    profile = _profile(db)
+    profile = get_or_create_profile(db)
     SESSIONS[CallSid] = {"history": [], "transcript": [], "caller": From}
     resp = VoiceResponse()
     gather = Gather(input="speech", action="/voice/respond", method="POST",
@@ -51,7 +51,7 @@ def incoming(db: Session = Depends(get_db), From: str = Form(default=""),
 def respond(db: Session = Depends(get_db), SpeechResult: str = Form(default=""),
             CallSid: str = Form(default="")):
     """Loop: caller speaks -> brain replies -> gather again."""
-    profile = _profile(db)
+    profile = get_or_create_profile(db)
     knowledge = db.query(KnowledgeItem).all()
     session = SESSIONS.setdefault(CallSid, {"history": [], "transcript": [], "caller": ""})
 
