@@ -61,6 +61,12 @@ def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]
 def _content(resp) -> str | None:
     """Pull the assistant text out of whatever shape the gateway returned."""
     if isinstance(resp, str):
+        low = resp[:600].lower()
+        # A WAF / captcha challenge page is not an assistant reply.
+        if "<!doctype" in low or "<html" in low or "aliyun_waf" in low:
+            logging.error("brain gateway returned a WAF challenge page "
+                          "(%d bytes), not a completion", len(resp))
+            return None
         return resp
     try:
         return resp.choices[0].message.content
