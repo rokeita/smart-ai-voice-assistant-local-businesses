@@ -6,6 +6,7 @@ conversations land in the same call log as voice and WhatsApp traffic.
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timedelta
 
@@ -107,6 +108,7 @@ def chat(message: ChatMessage, db: Session = Depends(get_db)):
         answer = brain.reply(profile, knowledge, session["history"], message.message,
                              booking_directive=True)
     except Exception:  # a model outage must never break the front desk
+        logging.exception("chat brain call failed")
         answer = ("Thanks for your message! Our assistant is momentarily offline. "
                   "Could I take your name and number so we can call you right back?")
 
