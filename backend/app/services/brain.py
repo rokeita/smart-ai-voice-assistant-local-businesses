@@ -5,6 +5,7 @@ swap `retrieve()` for embeddings + pgvector when the knowledge base grows.
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from openai import OpenAI
@@ -57,6 +58,19 @@ def build_system_prompt(profile: BusinessProfile, knowledge: list[KnowledgeItem]
         prompt += "\n\n" + BOOKING_DIRECTIVE
     return prompt
 
+def _content(resp) -> str | None:
+    """Pull the assistant text out of whatever shape the gateway returned."""
+    if isinstance(resp, str):
+        return resp
+    try:
+        return resp.choices[0].message.content
+    except Exception:
+        pass
+    try:
+        return resp["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
 
 class Brain:
     """Thin wrapper around the chat model with graceful degradation."""
@@ -88,7 +102,12 @@ class Brain:
         resp = self.client.chat.completions.create(
             model=settings.llm_model, messages=messages, temperature=0.4,
             max_tokens=220)
-        return resp.choices[0].message.content.strip()
+        content = _content(resp)
+        if content is None:
+            logging.error("unexpected completion shape: %s %r",
+                          type(resp).__name__, str(resp)[:300])
+            raise RuntimeError(f"unexpected completion shape: {type(resp).__name__}")
+        return content.strip()
 
     def summarize(self, transcript: str) -> str:
         if not self.live or not transcript.strip():
