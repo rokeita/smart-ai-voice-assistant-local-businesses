@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from openai import OpenAI
 
@@ -14,6 +15,8 @@ from ..config import get_settings
 from ..models import BusinessProfile, KnowledgeItem
 
 settings = get_settings()
+
+AUTO_FALLBACK_MODEL = "openrouter/free"
 
 BOOKING_DIRECTIVE = (
     "If the customer has now given all four of their name, phone number, "
@@ -105,15 +108,31 @@ class Brain:
                      "content": build_system_prompt(profile, relevant, booking_directive)}]
         messages += history[-10:]
         messages.append({"role": "user", "content": user_text})
-        resp = self.client.chat.completions.create(
-            model=settings.llm_model, messages=messages, temperature=0.4,
-            max_tokens=220)
-        content = _content(resp)
-        if content is None:
-            logging.error("unexpected completion shape: %s %r",
-                          type(resp).__name__, str(resp)[:300])
-            raise RuntimeError(f"unexpected completion shape: {type(resp).__name__}")
-        return content.strip()
+        # Free-model gateways are flaky: providers rate-limit, and routers
+        # sometimes land on a "thinking" model that spends the whole token
+        # budget on reasoning and returns no content. Retry across models.
+        models = [settings.llm_model]
+        if settings.llm_model != AUTO_FALLBACK_MODEL:
+            models.append(AUTO_FALLBACK_MODEL)
+        last_error: Exception | None = None
+        for attempt in range(3):
+            model = models[min(attempt, len(models) - 1)]
+            try:
+                resp = self.client.chat.completions.create(
+                    model=model, messages=messages, temperature=0.4,
+                    max_tokens=700)
+                content = _content(resp)
+                if content and content.strip():
+                    return content.strip()
+                logging.warning("brain attempt %d: empty completion from %s "
+                                "(%s)", attempt + 1, model, str(resp)[:200])
+                last_error = RuntimeError(f"empty completion from {model}")
+            except Exception as exc:
+                logging.warning("brain attempt %d failed on %s: %s",
+                                attempt + 1, model, exc)
+                last_error = exc
+            time.sleep(2 if attempt == 0 else 6)
+        raise last_error or RuntimeError("brain retries exhausted")
 
     def summarize(self, transcript: str) -> str:
         if not self.live or not transcript.strip():
@@ -124,5 +143,5 @@ class Brain:
                        "content": "Summarize this customer call transcript in 2 sentences: "
                                   "what the caller wanted and the outcome."},
                       {"role": "user", "content": transcript}],
-            max_tokens=120, temperature=0.3)
+            max_tokens=400, temperature=0.3)
         return resp.choices[0].message.content.strip()
