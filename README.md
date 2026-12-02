@@ -7,6 +7,16 @@ in English, with hooks for Twi and other Ghanaian languages.
 Built for the Ghanaian market first: WhatsApp is the primary channel (cheap),
 voice calls are the premium add-on (see `docs/COSTS.md` before quoting clients).
 
+## Live demo
+
+The deployed demo is live: a salon receptionist you can chat with right now.
+Ask it for an appointment and it books into a real calendar:
+
+**https://smart-ai-voice-assistant-local-businesses.onrender.com/demo/**
+
+(Hosted on Render's free tier: the first request after idle can take up to
+50 seconds to wake the service.)
+
 ## What it does
 
 - **AI phone receptionist** — Twilio answers the business line, holds a natural
@@ -53,6 +63,9 @@ Details in [`docs/COSTS.md`](docs/COSTS.md).
 
 ## Status
 
-MVP scaffold — all core flows are wired end to end. Telephony/AI providers
+Built for the Zyrelyx Global AI Hackathon (Dec 1-7, 2026). All core flows
+are wired end to end and the web-chat demo is deployed live. Telephony/AI
+providers need real API keys to go live (`.env.example` lists everything).
+Roadmap for Weeks 2-5 in [`docs/ROADMAP.md`](docs/ROADMAP.md). — all core flows are wired end to end. Telephony/AI providers
 need real API keys to go live (`.env.example` lists everything). Roadmap for
 Weeks 2–5 in [`docs/ROADMAP.md`](docs/ROADMAP.md).
